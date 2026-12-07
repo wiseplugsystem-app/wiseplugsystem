@@ -1264,3 +1264,17 @@ The Active / Idle badge is unchanged.
   (OVERCURRENT, POWER_ANOMALY), which need readings.
 - Note: while the meter is silent the plug cannot see an appliance being
   unplugged, so that run keeps counting until the meter answers again.
+
+## "Times used" also counts a run that reached its default limit (in plain words)
+
+- While an appliance is still learning (fewer than 7 uses), a run that reaches
+  its default limit (4 h or 30 min) and is switched off by the plug because
+  nobody answered now counts as one use, with its full time. Before, only runs
+  ended by the user or the appliance counted (`log-session`).
+- A power cut and the electrical trips also end as `LOCKED_OUT`, but are not a
+  reached limit: they still do not count (`_shared/limit_cutoff.ts`). After the
+  learning phase an automatic switch-off does not count, as before.
+- Counted once: only the request that really closes the run counts it.
+- The plug keeps such a cut-off in flash until Supabase has it (at most 8), so
+  one that happened offline still counts after a restart or a power cut. The
+  appliance must have been confirmed before the connection was lost.

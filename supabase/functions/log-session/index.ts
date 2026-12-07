@@ -5,12 +5,13 @@
 //
 // Body: { deviceId, outlet, profileId, applianceName, startedAt, endedAt (epoch ms),
 //         durationS, energyWh, peakCurrentA, peakPowerW, endReason,
-//         learning: { sessionCount, learned, baselineS, limitS, countsTowardLearning },
+//         learning: { sessionCount, learned, baselineS, limitS, countsTowardLearning, limitCutoff? },
 //         signature?: { power, current, powerFactor }, timeEstimated? }
 // Auth: x-device-key.
 import { deviceIdOf, requireDevice } from "../_shared/auth.ts";
 import { db } from "../_shared/db.ts";
 import { HttpError, json, outletOf, readJson, serve } from "../_shared/http.ts";
+import { isLimitCutoff, sameRun } from "../_shared/limit_cutoff.ts";
 import { recordUse } from "../_shared/matching.ts";
 import { loadConfig } from "../_shared/recognition_db.ts";
 import { LEARNING_SESSIONS } from "../_shared/safety.ts";
@@ -133,18 +134,27 @@ serve(async (req) => {
   // Rule-based recognition: close this run's outlet session (a newer run
   // already reported on this outlet, as uploads can lag, is kept). If the user's
   // appliance was CONFIRMED and the run ended normally (switched off, not a
-  // lock-out), it counts as one use for the 7-use learning.
+  // lock-out), it counts as one use for the 7-use learning. While the
+  // appliance is still learning, a run that reached its default limit and was
+  // switched off by the plug counts too (limitCutoff, limit_cutoff.ts).
+  const limitCutoff = isLimitCutoff({
+    endReason,
+    durationS: Number(body.durationS),
+    limitS: Number(learning.limitS) || 0,
+    limitCutoff: learning.limitCutoff,
+  });
   const { data: open, error: openError } = await db.from("outlet_sessions")
-    .select("id, appliance_id, status, confirmed_by").eq("device_id", deviceId).eq("outlet", outlet)
+    .select("id, appliance_id, status, confirmed_by, started_at").eq("device_id", deviceId).eq("outlet", outlet)
     .is("ended_at", null).lte("started_at", endedAt).order("started_at", { ascending: false }).limit(1).maybeSingle();
   if (openError) throw openError;
   // recognize-appliance may already have closed this run as stale (its end
   // arrived after the next run's report): it still ends here, and counts.
   let run = open;
+  const wasOpen = open != null;
   if (!run) {
     const start = Date.parse(startedAt);
     const { data: closed, error: closedError } = await db.from("outlet_sessions")
-      .select("id, appliance_id, status, confirmed_by").eq("device_id", deviceId).eq("outlet", outlet)
+      .select("id, appliance_id, status, confirmed_by, started_at").eq("device_id", deviceId).eq("outlet", outlet)
       .in("end_reason", STALE_ENDS)
       .gte("started_at", new Date(start - 5000).toISOString()).lte("started_at", new Date(start + 5000).toISOString())
       .limit(1).maybeSingle();
@@ -153,26 +163,35 @@ serve(async (req) => {
   }
   if (run) {
     const open = run;
-    const { error } = await db.from("outlet_sessions").update({ ended_at: endedAt, end_reason: endReason }).eq("id", open.id);
+    // Only the request that really closes the run goes on to count it: the
+    // same report sent twice at once finds it closed and counts nothing.
+    const close = db.from("outlet_sessions").update({ ended_at: endedAt, end_reason: endReason }).eq("id", open.id);
+    const { data: closedNow, error } = await (wasOpen ? close.is("ended_at", null) : close.in("end_reason", STALE_ENDS))
+      .select("id");
     if (error) throw error;
     // A registration sample is not a use: only normal runs after it count
     // (its ~1-minute runs would make the learned usual time far too short).
-    if (open.status === "MATCHED_CONFIRMED" && open.confirmed_by !== "registration" && open.appliance_id &&
-        NORMAL_ENDS.includes(endReason)) {
+    // (A registration run left on until its limit is a full-length use.)
+    const normalUse = open.confirmed_by !== "registration" && NORMAL_ENDS.includes(endReason);
+    const limitUse = limitCutoff && sameRun(open.started_at, startedAt);
+    if (closedNow.length && open.status === "MATCHED_CONFIRMED" && open.appliance_id && (normalUse || limitUse)) {
       const { data: a, error: aError } = await db.from("appliance_instances")
         .select("use_count, recent_runtimes_s, is_learned, baseline_runtime_s").eq("id", open.appliance_id).single();
       if (aError) throw aError;
-      const l = recordUse({
+      // After the learning phase a lock-out is not typical use, as before.
+      const l = !normalUse && a.is_learned === true ? null : recordUse({
         useCount: Number(a.use_count),
         recentRuntimesS: (a.recent_runtimes_s as number[]) ?? [],
         isLearned: a.is_learned === true,
         baselineRuntimeS: a.baseline_runtime_s == null ? null : Number(a.baseline_runtime_s),
       }, Number(body.durationS), config);
-      const { error: learnError } = await db.from("appliance_instances").update({
-        use_count: l.useCount, recent_runtimes_s: l.recentRuntimesS,
-        is_learned: l.isLearned, baseline_runtime_s: l.baselineRuntimeS,
-      }).eq("id", open.appliance_id);
-      if (learnError) throw learnError;
+      if (l) {
+        const { error: learnError } = await db.from("appliance_instances").update({
+          use_count: l.useCount, recent_runtimes_s: l.recentRuntimesS,
+          is_learned: l.isLearned, baseline_runtime_s: l.baselineRuntimeS,
+        }).eq("id", open.appliance_id);
+        if (learnError) throw learnError;
+      }
     }
   }
 

@@ -234,6 +234,10 @@ struct SessionSummary {
   uint64_t endMono = 0;
   uint32_t durationS = 0, limitS = 0;
   float energyWh = 0, peakCurrent = 0, peakPower = 0;
+  // The safe time ran out, nobody answered and the plug switched it off (not
+  // a trip, a power cut or the button): counts as a use while learning.
+  bool limitCutoff = false;
+  int8_t slot = -1;  // its copy in flash (saveCutoff), or -1
 };
 struct SafetyReport {
   int outlet = 0;
@@ -398,6 +402,51 @@ void reportSafety(SocketChannel& ch, const char* type, const char* eventID, floa
   r.power = power; r.current = current; r.at = epochMs(); r.mono = now;
   xQueueSend(safetyReports, &r, 0);  // full queue: drop rather than block safety
 }
+// A limit cut-off is also kept in flash until Supabase has it, so one that
+// happened offline still counts as a use after a restart or a power cut.
+// Only these (at most one per outlet every safe time), one small record each;
+// the normal upload from memory is unchanged. Sent twice, it counts once:
+// log-session knows the run by its outlet and start time.
+constexpr int SAVED_CUTOFFS = 8;
+void saveCutoff(SessionSummary& s) {
+  Preferences p;
+  if (!p.begin("cutoffs", false)) return;
+  for (int i = 0; i < SAVED_CUTOFFS; ++i) {
+    char key[4]; snprintf(key, sizeof(key), "c%d", i);
+    if (p.isKey(key)) continue;
+    s.slot = int8_t(i);
+    if (p.putBytes(key, &s, sizeof(s)) != sizeof(s)) { p.remove(key); s.slot = -1; }
+    break;
+  }
+  p.end();
+}
+void forgetCutoff(const SessionSummary& s) {
+  if (s.slot < 0) return;
+  Preferences p;
+  if (!p.begin("cutoffs", false)) return;
+  char key[4]; snprintf(key, sizeof(key), "c%d", int(s.slot));
+  p.remove(key); p.end();
+}
+// At start-up: the cut-offs Supabase does not have yet wait to be sent again.
+void loadCutoffs() {
+  Preferences p;
+  if (!sessionReports || !p.begin("cutoffs", false)) return;
+  for (int i = 0; i < SAVED_CUTOFFS; ++i) {
+    char key[4]; snprintf(key, sizeof(key), "c%d", i);
+    if (!p.isKey(key)) continue;
+    SessionSummary s;
+    if (p.getBytesLength(key) != sizeof(s) || p.getBytes(key, &s, sizeof(s)) != sizeof(s) ||
+        s.outlet < 0 || s.outlet > 1) { p.remove(key); continue; }  // another firmware's record
+    s.slot = int8_t(i);
+    // The clock was not set when it ended: its start plus how long it ran.
+    if (!s.endEpoch && s.startEpoch) s.endEpoch = s.startEpoch + int64_t(s.durationS) * 1000;
+    s.endMono = monotonicMs();  // the old value belongs to the previous start
+    if (xQueueSend(sessionReports, &s, 0) == pdTRUE) {
+      Serial.printf("[%s] Limit cut-off from before the restart: will be sent to Supabase\n", OUTLET_HW[s.outlet].outlet);
+    }
+  }
+  p.end();
+}
 // Queues the summary of the run that just ended. Blips under MIN_SESSION_S
 // are not usage, but a lockout is always reported.
 void reportSession(SocketChannel& ch, const char* reason) {
@@ -414,6 +463,9 @@ void reportSession(SocketChannel& ch, const char* reason) {
   s.limitS = currentLimitS(ch.data.safety);
   s.startEpoch = ch.sessionStartEpoch; s.endEpoch = epochMs(); s.endMono = now; s.durationS = seconds;
   s.energyWh = float(ch.sessionWh); s.peakCurrent = ch.sessionPeakCurrent; s.peakPower = ch.sessionPeakPower;
+  s.limitCutoff = strcmp(reason, "LOCKED_OUT") == 0 && strcmp(ch.data.alert.type, "SAFETY_CEILING_EXCEEDED") == 0 &&
+      ch.data.safety.warningStarted && now - ch.data.safety.warningStarted >= WARNING_MS;
+  if (s.limitCutoff) saveCutoff(s);
   if (xQueueSend(sessionReports, &s, 0) != pdTRUE) Serial.printf("[%s] Run report queue full: report lost\n", ch.outlet);
 }
 // Queues one stage of the run's measurement for recognize-appliance. The
@@ -1259,6 +1311,7 @@ int postSession(const SessionSummary& s, int64_t end) {
   JsonObject learning = doc["learning"].to<JsonObject>();
   learning["sessionCount"] = 0; learning["learned"] = false; learning["limitS"] = s.limitS;
   learning["countsTowardLearning"] = false;
+  learning["limitCutoff"] = s.limitCutoff;
   String body; serializeJson(doc, body);
   return supabasePost("log-session", body);
 }
@@ -1305,6 +1358,7 @@ void sendSupabase() {
       break;
     }
     xQueueReceive(sessionReports, &sum, 0);
+    forgetCutoff(sum);  // stored: its copy in flash is no longer needed
   }
 }
 #endif
@@ -1829,6 +1883,7 @@ void setup() {
   safetyReports = xQueueCreate(8, sizeof(SafetyReport));
   recognitionReports = xQueueCreate(4, sizeof(RecognitionReport));
   recognitionReplies = xQueueCreate(4, sizeof(RecognitionReply));
+  loadCutoffs();
 #endif
   // The PZEM constructors open these ports before the core is fully started,
   // which is unreliable; open them again here so both meters respond.
