@@ -138,6 +138,35 @@ class RecognitionService {
     return [for (final r in rows) r['name'].toString()];
   }
 
+  /// The user's types with the appliances using each ("Add or remove types").
+  Future<List<ApplianceType>> typeDetails() async {
+    final rows = await _db
+        .from('appliance_types')
+        .select(
+          'id, name, icon_key, default_max_runtime_mins, '
+          'appliance_instances(name)',
+        )
+        .order('name');
+    return [for (final r in rows) ApplianceType.fromRow(r)];
+  }
+
+  /// Adds the type [typeName]. [heats]: the answer to "Does it heat?", which
+  /// decides its safe time (a name like "iron" always counts as heating).
+  Future<void> addType(
+    String typeName, {
+    required bool heats,
+    String? iconKey,
+  }) => _invoke('manage-appliance', {
+    'action': 'add-type',
+    'typeName': typeName,
+    'heats': heats,
+    'iconKey': ?iconKey,
+  });
+
+  /// Removes a type no appliance uses (the server refuses it otherwise).
+  Future<void> removeType(String typeId) =>
+      _invoke('manage-appliance', {'action': 'remove-type', 'typeId': typeId});
+
   Future<RecognitionSettings> settings() async {
     final rows = await _db.from('recognition_config').select().limit(1);
     return rows.isEmpty

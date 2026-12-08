@@ -459,6 +459,7 @@ const candidate = (r: ProfileResult): Candidate => ({
  */
 export const NON_HEATING_ICON_KEYS: ReadonlySet<string> = new Set([
   "fan", "tv", "refrigerator", "laptop_charger", "phone_charger", "lamp",
+  "non_heating", // a type the user added and said does not heat (type_rules.ts)
 ]);
 export const NON_HEATING_LEARNING_CUTOFF_S = 4 * 3600;
 export const isNonHeating = (iconKey: unknown): boolean =>

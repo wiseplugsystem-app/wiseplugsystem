@@ -5,6 +5,9 @@
 //   { action: "change-type", applianceId, typeName, iconKey? }
 //                                             "Other" -> "Flat iron"
 //   { action: "delete", applianceId }         forget the appliance
+// and the user's own appliance types (no applianceId):
+//   { action: "add-type", typeName, heats, iconKey? }
+//   { action: "remove-type", typeId }         only if no appliance uses it
 // The safe time and the modes are set by the system only (the type's
 // default, the 7-use learning, and modes added by confirm-match). A new type
 // brings its own safe time (heating types are shorter); its fingerprint and
@@ -21,14 +24,50 @@ import { deviceIdOf, firebaseUser, requireOwner } from "../_shared/auth.ts";
 import { db } from "../_shared/db.ts";
 import { HttpError, json, readJson, serve } from "../_shared/http.ts";
 import { findOrCreateType, iconKeyOf } from "../_shared/recognition_db.ts";
+import { addedTypeKey, type HeatingRow } from "../_shared/type_rules.ts";
 
 const text = (v: unknown, max: number) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
+
+/** "Add or remove types": the user's own types. */
+async function addType(deviceId: string, uid: string, body: Record<string, unknown>) {
+  const name = text(body.typeName, 40);
+  if (!name) throw new HttpError(400, "typeName is required, e.g. Router");
+  if (typeof body.heats !== "boolean") throw new HttpError(400, "heats must be true or false");
+  const { data: heating, error } = await db.from("heating_safe_times").select("icon_key, words, max_runtime_mins");
+  if (error) throw error;
+  const icon_key = addedTypeKey(name, iconKeyOf(body.iconKey), body.heats, heating as HeatingRow[]);
+  // Its maximum safe time is set by the database, as for every type.
+  const { error: e } = await db.from("appliance_types")
+    .insert({ device_id: deviceId, owner_uid: uid, name, icon_key });
+  if (e?.code === "23505") throw new HttpError(409, `"${name}" is already in your list.`);
+  if (e) throw e;
+}
+
+async function removeType(uid: string, body: Record<string, unknown>) {
+  const { data, error } = await db.from("appliance_types").delete()
+    .eq("id", String(body.typeId ?? "")).eq("owner_uid", uid).select("id");
+  // The database refuses it while an appliance is of this type.
+  if (error?.code === "23503" || error?.code === "23001") {
+    throw new HttpError(409, "An appliance still uses this type. Change or delete that appliance first.");
+  }
+  if (error) throw error;
+  if (!data.length) throw new HttpError(404, "This type is no longer in your list.");
+}
 
 serve(async (req) => {
   const body = await readJson(req);
   const deviceId = deviceIdOf(body.deviceId);
   const uid = (await firebaseUser(req)).uid;
   await requireOwner(deviceId, uid);
+
+  if (body.action === "add-type") {
+    await addType(deviceId, uid, body);
+    return json({ ok: true });
+  }
+  if (body.action === "remove-type") {
+    await removeType(uid, body);
+    return json({ ok: true });
+  }
 
   const { data: appliance, error } = await db.from("appliance_instances")
     .select("id, name").eq("id", String(body.applianceId ?? "")).eq("owner_uid", uid).maybeSingle();

@@ -1278,3 +1278,18 @@ The Active / Idle badge is unchanged.
 - The plug keeps such a cut-off in flash until Supabase has it (at most 8), so
   one that happened offline still counts after a restart or a power cut. The
   appliance must have been confirmed before the connection was lost.
+
+## Add or remove appliance types (in plain words)
+
+- "Add or remove types" is under the pictures of "What are you adding?" and in
+  Settings ("Appliance types"). It lists the types the user added; the five
+  standard ones (fan, rice cooker, flat iron, two chargers) always stay.
+- **Adding** asks for the name and "Does it heat?". No: 4 hours while learning,
+  like a fan. Yes: 30 minutes while learning, at most 60 minutes after. A name
+  that sounds like a heating type ("iron", "rice", "heater"…) always gets that
+  type's limit, whatever the answer (`_shared/type_rules.ts`).
+- **Removing** works only when no registered appliance uses the type; the
+  database refuses it otherwise.
+- The answer is kept in the type's `icon_key` (`heater` or `non_heating`), so
+  the database structure did not change. A type typed in under "Other" works as
+  before (30 minutes while learning).

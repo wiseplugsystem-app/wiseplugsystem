@@ -16,6 +16,7 @@ import '../services/esp32_service.dart';
 import '../services/recognition_service.dart';
 import '../widgets/wiseplug_logo.dart';
 import 'alarm_setup_screen.dart';
+import 'appliance_types_screen.dart';
 import 'esp32_dashboard.dart';
 import 'help_screen.dart';
 import 'recognition_prompt.dart';
@@ -1802,6 +1803,23 @@ class _Esp32LiveViewState extends State<Esp32LiveView> {
               ),
             ),
             const Divider(height: 1),
+            if (widget.recognition case final recognition?) ...[
+              ListTile(
+                leading: const Icon(Icons.category_outlined),
+                title: const Text('Appliance types'),
+                subtitle: const Text('Add or remove types'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<String>(
+                    builder: (_) => ApplianceTypesScreen(
+                      service: recognition,
+                      settings: _recognitionSettings,
+                    ),
+                  ),
+                ),
+              ),
+              const Divider(height: 1),
+            ],
             // Android: what the phone must allow so the countdown alarm
             // sounds with the app closed or the phone locked.
             if (CountdownAlarm.supported) ...[

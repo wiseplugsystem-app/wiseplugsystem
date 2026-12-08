@@ -7,6 +7,7 @@ import '../theme.dart';
 import '../models/appliance_icons.dart';
 import '../models/recognition.dart';
 import '../services/recognition_service.dart';
+import 'appliance_types_screen.dart';
 
 /// What the registration pop-up asks the user to do next, decided from the
 /// newest run on either outlet.
@@ -339,6 +340,42 @@ class _RegistrationDialogState extends State<RegistrationDialog> {
     _type.dispose();
     _name.dispose();
     super.dispose();
+  }
+
+  /// "Add or remove types", then the list again. A type just added is picked;
+  /// a picked type that was removed is not picked any more.
+  Future<void> _manageTypes() async {
+    final added = await Navigator.of(context, rootNavigator: true).push<String>(
+      MaterialPageRoute(
+        builder: (_) => ApplianceTypesScreen(
+          service: widget.service,
+          settings: widget.settings,
+        ),
+      ),
+    );
+    final List<String> types;
+    try {
+      types = await widget.service.types();
+    } catch (_) {
+      return; // offline: the list stays as it was
+    }
+    if (!mounted) return;
+    bool has(List<String> list, String t) =>
+        list.any((x) => x.toLowerCase() == t.toLowerCase());
+    final picked = _type.text.trim();
+    setState(() {
+      if (added != null && has(types, added)) {
+        _otherType = false;
+        _typeError = null;
+        _type.text = added;
+      } else if (!_otherType &&
+          isOwnType(picked) &&
+          has(_types, picked) &&
+          !has(types, picked)) {
+        _type.text = '';
+      }
+      _types = types;
+    });
   }
 
   void _start() {
@@ -776,12 +813,14 @@ class _RegistrationDialogState extends State<RegistrationDialog> {
               for (final k in applianceKinds)
                 if (canAdd(k)) _typeTile(k.label, k),
               for (final t in _types)
-                if (!applianceKinds.any(
-                  (k) => k.label.toLowerCase() == t.toLowerCase(),
-                ))
-                  _typeTile(t, kindForType(t)),
+                if (isOwnType(t)) _typeTile(t, kindForType(t)),
               _typeTile(otherKind.label, otherKind, other: true),
             ]),
+            TextButton.icon(
+              onPressed: _manageTypes,
+              icon: const Icon(Icons.playlist_add),
+              label: const Text('Add or remove types'),
+            ),
             if (_typeError != null)
               Padding(
                 padding: const EdgeInsets.only(top: 6),

@@ -202,10 +202,25 @@ ApplianceKind kindOfKey(String? key) {
   return otherKind;
 }
 
+/// Stored as the icon key of a type the user added and said does not heat
+/// (supabase/functions/_shared/type_rules.ts).
+const nonHeatingKey = 'non_heating';
+
+/// One of the user's own types ("Router"): not one of the standard pictures
+/// that are always offered, and not one WisePlug cannot power.
+bool isOwnType(String typeName) => !applianceKinds.any(
+  (k) =>
+      k.label.toLowerCase() == typeName.toLowerCase() &&
+      (canAdd(k) || unsupportedKinds.contains(k.key)),
+);
+
 /// The kind of an appliance of type [typeName]: its stored [iconKey] if any,
 /// else guessed from the words in the type (e.g. "Electric fan" -> fan),
 /// else "Other".
 ApplianceKind kindForType(String? typeName, {String? iconKey}) {
+  // A type the user added as "does not heat" has no picture of its own: it is
+  // found from its name ("Blender"), as below.
+  if (iconKey == nonHeatingKey) return kindForType(typeName);
   if (iconKey != null && iconKey.isNotEmpty) return kindOfKey(iconKey);
   final text = (typeName ?? '').toLowerCase();
   if (text.isEmpty) return otherKind;

@@ -165,6 +165,38 @@ const nonHeatingKinds = {
 };
 const nonHeatingLearningSeconds = 4 * 3600;
 
+/// One of the user's appliance types (an appliance_types row), for "Add or
+/// remove types".
+class ApplianceType {
+  final String id, name;
+  final String? iconKey;
+
+  /// Its maximum safe time (a heating type's cap, otherwise 7 days: none).
+  final int maxMinutes;
+
+  /// The registered appliances of this type: it can be removed when empty.
+  final List<String> usedBy;
+
+  ApplianceType.fromRow(Map<String, dynamic> r)
+    : id = r['id'].toString(),
+      name = r['name'].toString(),
+      iconKey = r['icon_key']?.toString(),
+      maxMinutes = (r['default_max_runtime_mins'] as num?)?.toInt() ?? 30,
+      usedBy = [
+        for (final a in (r['appliance_instances'] as List?) ?? const [])
+          _map(a)['name'].toString(),
+      ];
+
+  ApplianceKind get kind => kindForType(name, iconKey: iconKey);
+
+  /// The safe time of its appliances until their 7 uses are learned.
+  int learningSeconds(RecognitionSettings s) =>
+      (iconKey == nonHeatingKey || nonHeatingKinds.contains(kind.key)
+              ? math.max(s.defaultCutoffMinutes * 60, nonHeatingLearningSeconds)
+              : s.defaultCutoffMinutes * 60)
+          .clamp(0, maxMinutes * 60);
+}
+
 class RegisteredAppliance {
   final String id, name, typeName;
 
@@ -206,7 +238,8 @@ class RegisteredAppliance {
     // Still learning: the default, or a heating cap if shorter (a kettle).
     // A non-heating type (fan, charger…): 4 h instead of the default.
     if (!isLearned || usual == null) {
-      final learning = nonHeatingKinds.contains(kind.key)
+      final learning =
+          typeIconKey == nonHeatingKey || nonHeatingKinds.contains(kind.key)
           ? math.max(s.defaultCutoffMinutes * 60, nonHeatingLearningSeconds)
           : s.defaultCutoffMinutes * 60;
       return learning.clamp(0, own);
