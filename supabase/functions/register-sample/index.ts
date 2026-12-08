@@ -2,7 +2,8 @@
 //
 // Guided registration: the user names the appliance and plugs it in
 // registration_samples times (3). Each run is one call:
-//   first run:   { deviceId, eventId, typeName, name, iconKey? }  creates the appliance
+//   first run:   { deviceId, eventId, typeName, name, iconKey?, heats? }  creates the appliance
+//                heats: "Does it heat?", asked for a new type under "Other"
 //                and its first mode profile ("Normal")
 //   next runs:   { deviceId, eventId, applianceId }      the profile still
 //                collecting samples (the first, or a mode WisePlug started)
@@ -32,6 +33,7 @@ import { type Appliance, confirmedCutoffS, isCharger, type Profile, requiredSamp
 import {
   findOrCreateType,
   iconKeyOf,
+  newTypeKey,
   insertSample,
   loadAppliance,
   loadConfig,
@@ -85,7 +87,10 @@ serve(async (req) => {
     const typeName = text(body.typeName, 40);
     if (!typeName) throw new HttpError(400, "typeName is required, e.g. Fan");
     // Its icon ("What are you adding?"); the app maps unknown keys to "Other".
-    const iconKey = iconKeyOf(body.iconKey);
+    let iconKey = iconKeyOf(body.iconKey);
+    // A new type under "Other": the answer decides its safe time. A type
+    // already saved keeps its own (findOrCreateType).
+    if (typeof body.heats === "boolean") iconKey = await newTypeKey(typeName, iconKey, body.heats);
     const type = await findOrCreateType(deviceId, uid, typeName, iconKey);
     const name = text(body.name, 63);
     if (!name) throw new HttpError(400, "name is required, e.g. Fan 2");

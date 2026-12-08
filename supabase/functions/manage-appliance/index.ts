@@ -6,7 +6,8 @@
 //                                             "Other" -> "Flat iron"
 //   { action: "delete", applianceId }         forget the appliance
 // and the user's own appliance types (no applianceId):
-//   { action: "add-type", typeName, heats, iconKey? }
+//   { action: "add-type", typeName, heats, iconKey? }   (app 2.1.0 only; now
+//                                             asked under "Other", register-sample)
 //   { action: "remove-type", typeId }         only if no appliance uses it
 // The safe time and the modes are set by the system only (the type's
 // default, the 7-use learning, and modes added by confirm-match). A new type
@@ -23,8 +24,7 @@
 import { deviceIdOf, firebaseUser, requireOwner } from "../_shared/auth.ts";
 import { db } from "../_shared/db.ts";
 import { HttpError, json, readJson, serve } from "../_shared/http.ts";
-import { findOrCreateType, iconKeyOf } from "../_shared/recognition_db.ts";
-import { addedTypeKey, type HeatingRow } from "../_shared/type_rules.ts";
+import { findOrCreateType, iconKeyOf, newTypeKey } from "../_shared/recognition_db.ts";
 
 const text = (v: unknown, max: number) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
 
@@ -33,9 +33,7 @@ async function addType(deviceId: string, uid: string, body: Record<string, unkno
   const name = text(body.typeName, 40);
   if (!name) throw new HttpError(400, "typeName is required, e.g. Router");
   if (typeof body.heats !== "boolean") throw new HttpError(400, "heats must be true or false");
-  const { data: heating, error } = await db.from("heating_safe_times").select("icon_key, words, max_runtime_mins");
-  if (error) throw error;
-  const icon_key = addedTypeKey(name, iconKeyOf(body.iconKey), body.heats, heating as HeatingRow[]);
+  const icon_key = await newTypeKey(name, iconKeyOf(body.iconKey), body.heats);
   // Its maximum safe time is set by the database, as for every type.
   const { error: e } = await db.from("appliance_types")
     .insert({ device_id: deviceId, owner_uid: uid, name, icon_key });

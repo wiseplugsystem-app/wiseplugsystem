@@ -7,7 +7,6 @@ import '../theme.dart';
 import '../models/appliance_icons.dart';
 import '../models/recognition.dart';
 import '../services/recognition_service.dart';
-import 'appliance_types_screen.dart';
 
 /// What the registration pop-up asks the user to do next, decided from the
 /// newest run on either outlet.
@@ -237,6 +236,22 @@ class _RegistrationDialogState extends State<RegistrationDialog> {
       );
   String? _typeError;
 
+  /// "Does it heat?", for a new type typed in under "Other" (null: not
+  /// answered yet). It decides the type's safe time.
+  bool? _heats;
+  String? _heatsError;
+
+  /// Asked only for a new type: one already in the list has its safe time,
+  /// and a charger is known by its name.
+  bool get _askHeats {
+    final typed = _type.text.trim().toLowerCase();
+    return _newAppliance &&
+        _otherType &&
+        !_isCharger(_kind) &&
+        isOwnType(typed) &&
+        !_types.any((t) => t.toLowerCase() == typed);
+  }
+
   /// The appliance being continued (from the widget, or chosen here).
   late RegisteredAppliance? _appliance = widget.appliance;
 
@@ -342,42 +357,6 @@ class _RegistrationDialogState extends State<RegistrationDialog> {
     super.dispose();
   }
 
-  /// "Add or remove types", then the list again. A type just added is picked;
-  /// a picked type that was removed is not picked any more.
-  Future<void> _manageTypes() async {
-    final added = await Navigator.of(context, rootNavigator: true).push<String>(
-      MaterialPageRoute(
-        builder: (_) => ApplianceTypesScreen(
-          service: widget.service,
-          settings: widget.settings,
-        ),
-      ),
-    );
-    final List<String> types;
-    try {
-      types = await widget.service.types();
-    } catch (_) {
-      return; // offline: the list stays as it was
-    }
-    if (!mounted) return;
-    bool has(List<String> list, String t) =>
-        list.any((x) => x.toLowerCase() == t.toLowerCase());
-    final picked = _type.text.trim();
-    setState(() {
-      if (added != null && has(types, added)) {
-        _otherType = false;
-        _typeError = null;
-        _type.text = added;
-      } else if (!_otherType &&
-          isOwnType(picked) &&
-          has(_types, picked) &&
-          !has(types, picked)) {
-        _type.text = '';
-      }
-      _types = types;
-    });
-  }
-
   void _start() {
     if (_newAppliance) {
       final noType = _type.text.trim().isEmpty;
@@ -391,7 +370,10 @@ class _RegistrationDialogState extends State<RegistrationDialog> {
                   '$maxApplianceText.'
             : null,
       );
+      final noAnswer = _askHeats && _heats == null;
+      setState(() => _heatsError = noAnswer ? 'Choose Yes or No.' : null);
       if (!_form.currentState!.validate() || noType || tooBig) return;
+      if (noAnswer) return;
     }
     setState(() {
       _applianceId = _appliance?.id;
@@ -666,6 +648,7 @@ class _RegistrationDialogState extends State<RegistrationDialog> {
         name: first ? _name.text.trim() : null,
         // Its type's icon (lib/models/appliance_icons.dart).
         iconKey: first ? kindForType(_type.text.trim()).key : null,
+        heats: first && _askHeats ? _heats : null,
         levels: first ? _levels : null,
         level: _extraLevel ?? _level,
         // A new setting is created by its first sample, not "extra".
@@ -816,11 +799,6 @@ class _RegistrationDialogState extends State<RegistrationDialog> {
                 if (isOwnType(t)) _typeTile(t, kindForType(t)),
               _typeTile(otherKind.label, otherKind, other: true),
             ]),
-            TextButton.icon(
-              onPressed: _manageTypes,
-              icon: const Icon(Icons.playlist_add),
-              label: const Text('Add or remove types'),
-            ),
             if (_typeError != null)
               Padding(
                 padding: const EdgeInsets.only(top: 6),
@@ -834,6 +812,8 @@ class _RegistrationDialogState extends State<RegistrationDialog> {
               TextFormField(
                 controller: _type,
                 autofocus: true,
+                // "Does it heat?" depends on what is typed.
+                onChanged: (_) => setState(() {}),
                 decoration: const InputDecoration(
                   labelText: 'What is it?',
                   hintText: 'e.g. Electric grill',
@@ -843,9 +823,12 @@ class _RegistrationDialogState extends State<RegistrationDialog> {
                     ? 'Write what it is, e.g. Electric grill'
                     : null,
               ),
+              if (_askHeats) ..._heatsQuestion(),
             ],
             const SizedBox(height: 14),
             TextFormField(
+              // Keeps the keyboard when "Does it heat?" comes or goes above it.
+              key: const ValueKey('name'),
               controller: _name,
               decoration: const InputDecoration(
                 labelText: 'Name',
@@ -869,6 +852,42 @@ class _RegistrationDialogState extends State<RegistrationDialog> {
       ),
     const SizedBox(height: 14),
     ..._howItWorks(),
+  ];
+
+  /// "Does it heat?": Yes or No, under the name of a new type.
+  List<Widget> _heatsQuestion() => [
+    const SizedBox(height: 12),
+    const Text(
+      'Does it heat?',
+      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+    ),
+    const SizedBox(height: 8),
+    SegmentedButton<bool>(
+      emptySelectionAllowed: true,
+      segments: const [
+        ButtonSegment(value: true, label: Text('Yes')),
+        ButtonSegment(value: false, label: Text('No')),
+      ],
+      selected: {?_heats},
+      onSelectionChanged: (s) => setState(() {
+        _heats = s.firstOrNull;
+        _heatsError = null;
+      }),
+    ),
+    if (_heatsError != null)
+      Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: Text(
+          _heatsError!,
+          style: TextStyle(color: Theme.of(context).colorScheme.error),
+        ),
+      ),
+    const SizedBox(height: 6),
+    Text(
+      'Heating appliances, like a grill or a toaster, get a shorter safe '
+      'time. Not sure? Choose Yes.',
+      style: TextStyle(fontSize: 16, color: context.muted),
+    ),
   ];
 
   /// The whole job in three short steps, the same for everyone.

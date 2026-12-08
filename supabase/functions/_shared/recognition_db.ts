@@ -20,6 +20,8 @@ import {
   requiredSamples,
 } from "./matching.ts";
 
+import { addedTypeKey, type HeatingRow } from "./type_rules.ts";
+
 type Row = Record<string, unknown>;
 
 /** An icon key from the app ("fan", "laptop_charger"), or null. */
@@ -48,6 +50,13 @@ export async function findOrCreateType(deviceId: string, uid: string, typeName: 
     type = data;
   }
   return type!;
+}
+
+/** The icon key of a new type, from the answer to "Does it heat?" (type_rules.ts). */
+export async function newTypeKey(typeName: string, iconKey: string | null, heats: boolean): Promise<string> {
+  const { data, error } = await db.from("heating_safe_times").select("icon_key, words, max_runtime_mins");
+  if (error) throw error;
+  return addedTypeKey(typeName, iconKey, heats, data as HeatingRow[]);
 }
 
 export async function loadConfig(): Promise<Config> {

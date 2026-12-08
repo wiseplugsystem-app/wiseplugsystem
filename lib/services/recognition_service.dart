@@ -138,7 +138,7 @@ class RecognitionService {
     return [for (final r in rows) r['name'].toString()];
   }
 
-  /// The user's types with the appliances using each ("Add or remove types").
+  /// The user's types with the appliances using each ("Appliance types").
   Future<List<ApplianceType>> typeDetails() async {
     final rows = await _db
         .from('appliance_types')
@@ -149,19 +149,6 @@ class RecognitionService {
         .order('name');
     return [for (final r in rows) ApplianceType.fromRow(r)];
   }
-
-  /// Adds the type [typeName]. [heats]: the answer to "Does it heat?", which
-  /// decides its safe time (a name like "iron" always counts as heating).
-  Future<void> addType(
-    String typeName, {
-    required bool heats,
-    String? iconKey,
-  }) => _invoke('manage-appliance', {
-    'action': 'add-type',
-    'typeName': typeName,
-    'heats': heats,
-    'iconKey': ?iconKey,
-  });
 
   /// Removes a type no appliance uses (the server refuses it otherwise).
   Future<void> removeType(String typeId) =>
@@ -190,6 +177,9 @@ class RecognitionService {
     String? typeName,
     String? name,
     String? iconKey,
+    // "Does it heat?", asked for a new type under "Other": it decides the
+    // type's safe time (a name like "iron" always counts as heating).
+    bool? heats,
     List<String>? levels,
     String? level,
     // "Take another sample": one more sample of a setting already saved.
@@ -201,6 +191,7 @@ class RecognitionService {
       'typeName': ?typeName,
       'name': ?name,
       'iconKey': ?iconKey,
+      'heats': ?heats,
       // A new appliance's settings, and the one this sample is for.
       'levels': ?levels,
       'level': ?level,

@@ -1293,3 +1293,19 @@ The Active / Idle badge is unchanged.
 - The answer is kept in the type's `icon_key` (`heater` or `non_heating`), so
   the database structure did not change. A type typed in under "Other" works as
   before (30 minutes while learning).
+
+## One way to add a type: "Other" (in plain words)
+
+- "Add a type" and "Other" did the same job, so "Add a type" is gone. A new
+  type is added by registering an appliance under "Other".
+- "Other" now asks "Does it heat?", with the same limits as described above
+  (No: 4 hours while learning; Yes: 30 minutes, at most 60 minutes after). It is
+  not asked for a charger or for a type already in the list: those have their
+  safe time already.
+- Settings > "Appliance types" is only for removing types no appliance uses.
+- The server still accepts app 2.1.0's "Add a type".
+
+## Times in hours and minutes on every screen (in plain words)
+
+- "Auto turn-off after", "Usual use", "Safe time", "Safety pop-up in" and "On
+  for" now read "2 hr and 43 min" instead of "163 min". Only the display changed; the safe time itself is the same.

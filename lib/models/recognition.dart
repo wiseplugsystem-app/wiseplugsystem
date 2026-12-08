@@ -165,8 +165,8 @@ const nonHeatingKinds = {
 };
 const nonHeatingLearningSeconds = 4 * 3600;
 
-/// One of the user's appliance types (an appliance_types row), for "Add or
-/// remove types".
+/// One of the user's appliance types (an appliance_types row), for the
+/// "Appliance types" page.
 class ApplianceType {
   final String id, name;
   final String? iconKey;

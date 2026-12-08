@@ -32,11 +32,11 @@ const _safetyNote =
     'Reset Safety, then Turn on again when you want to use it.';
 
 /// How long a run has lasted, exact to the second: "4:07" or "1:02:15".
-/// The outlet card's timer, in words: "45 s", "12 min 34 s", "1 h 02 min".
+/// The outlet card's timer, in words: "45 s", "12 min 34 s", "1 hr and 2 min".
 String _onFor(Duration d) {
   final s = d.isNegative ? 0 : d.inSeconds; // plug and phone clocks may differ
   final h = s ~/ 3600, m = s % 3600 ~/ 60, sec = s % 60;
-  if (h > 0) return '$h h ${m.toString().padLeft(2, '0')} min';
+  if (h > 0) return m == 0 ? '$h hr' : '$h hr and $m min';
   if (m > 0) return '$m min $sec s';
   return '$sec s';
 }
@@ -62,12 +62,17 @@ String _clockTime(DateTime t, DateTime now) {
   return today ? time : '${l.day} ${months[l.month - 1]}, $time';
 }
 
-String _duration(int? seconds) {
+/// Every length of time in the app, in hours and minutes, rounded up to a
+/// whole minute: "45 min", "2 hr", "1 hr and 30 min".
+@visibleForTesting
+String hoursAndMinutes(int? seconds) {
   if (seconds == null) return 'Not available';
   if (seconds <= 0) return '0 s';
   if (seconds < 60) return '$seconds s';
-  if (seconds % 3600 == 0) return '${seconds ~/ 3600} h';
-  return '${(seconds / 60).ceil()} min';
+  final minutes = (seconds / 60).ceil();
+  final h = minutes ~/ 60, m = minutes % 60;
+  if (h == 0) return '$m min';
+  return m == 0 ? '$h hr' : '$h hr and $m min';
 }
 
 /// Legacy (the Firebase catalog of the old on-plug recognition, no longer used
@@ -1064,7 +1069,7 @@ class _Esp32LiveViewState extends State<Esp32LiveView> {
           // then, and the plug turns it off 60 s later if nobody answers.
           seconds == 0
               ? 'Safe time is up'
-              : 'Safety pop-up in ${_duration(seconds)}',
+              : 'Safety pop-up in ${hoursAndMinutes(seconds)}',
           style: TextStyle(
             fontWeight: FontWeight.w700,
             color: context.readable(color),
@@ -1179,8 +1184,8 @@ class _Esp32LiveViewState extends State<Esp32LiveView> {
               cutoff == null
                   ? '—'
                   : session!.status == RecognitionStatus.confirmed
-                  ? _duration(cutoff)
-                  : '${_duration(cutoff)} (safe default)',
+                  ? hoursAndMinutes(cutoff)
+                  : '${hoursAndMinutes(cutoff)} (safe default)',
             ),
             if (reading.lastUpdated != null)
               _Pair('Last updated', _clockTime(reading.lastUpdated!, now)),
@@ -1306,7 +1311,7 @@ class _Esp32LiveViewState extends State<Esp32LiveView> {
     final usual = a.baselineRuntimeSeconds;
     return usual == null
         ? '${a.useCount}'
-        : '${a.useCount} · usually on for ${_duration(usual)}';
+        : '${a.useCount} · usually on for ${hoursAndMinutes(usual)}';
   }
 
   /// "Not plugged in · last used on Outlet A" (or never used yet).
@@ -1322,7 +1327,7 @@ class _Esp32LiveViewState extends State<Esp32LiveView> {
       return _registrationText(a);
     }
     if (a.isLearned && a.baselineRuntimeSeconds != null) {
-      return 'Usually on for ${_duration(a.baselineRuntimeSeconds)}';
+      return 'Usually on for ${hoursAndMinutes(a.baselineRuntimeSeconds)}';
     }
     final total = _recognitionSettings.learningUses;
     return 'Used ${a.useCount.clamp(0, total)} of $total times';
@@ -1564,12 +1569,15 @@ class _Esp32LiveViewState extends State<Esp32LiveView> {
                     // typical use x 1.2 (recognition_config.learned_margin).
                     _Pair(
                       'Auto turn-off after',
-                      _duration(a.safeTimeSeconds(_recognitionSettings)),
+                      hoursAndMinutes(a.safeTimeSeconds(_recognitionSettings)),
                       color: _green,
                     ),
                     // The 7-use learning.
                     if (a.isLearned && a.baselineRuntimeSeconds != null)
-                      _Pair('Usual use', _duration(a.baselineRuntimeSeconds))
+                      _Pair(
+                        'Usual use',
+                        hoursAndMinutes(a.baselineRuntimeSeconds),
+                      )
                     else
                       _Pair('Times used', _learningText(a)),
                     // The power signature WisePlug recognises. Only the main
@@ -1807,10 +1815,10 @@ class _Esp32LiveViewState extends State<Esp32LiveView> {
               ListTile(
                 leading: const Icon(Icons.category_outlined),
                 title: const Text('Appliance types'),
-                subtitle: const Text('Add or remove types'),
+                subtitle: const Text('Remove types you no longer need'),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute<String>(
+                  MaterialPageRoute<void>(
                     builder: (_) => ApplianceTypesScreen(
                       service: recognition,
                       settings: _recognitionSettings,
