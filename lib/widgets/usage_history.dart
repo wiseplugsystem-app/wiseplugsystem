@@ -24,6 +24,10 @@ class UsageHistory extends StatefulWidget {
 
   /// The turn-off limit that applies now (shown at the top of the table).
   final int? currentLimitSeconds;
+
+  /// The limit after learning = average of the last [learningUses] uses x
+  /// this (1.2 = +20%), for the sum shown above the table.
+  final double learnedMargin;
   const UsageHistory({
     super.key,
     required this.service,
@@ -31,6 +35,7 @@ class UsageHistory extends StatefulWidget {
     required this.duration,
     this.learningUses = 7,
     this.currentLimitSeconds,
+    this.learnedMargin = 1.2,
   });
 
   @override
@@ -44,6 +49,19 @@ class _UsageHistoryState extends State<UsageHistory> {
 
   /// "Counted uses only": hides setup runs, power cuts and the like.
   bool _countedOnly = false;
+
+  /// "Last 7 uses only": just the uses the turn-off limit comes from.
+  bool _lastOnly = false;
+
+  /// Learned: the last [UsageHistory.learningUses] counted uses set the
+  /// limit. They move with every new counted use.
+  bool get _learned => widget.appliance.isLearned;
+  bool _setsLimit(int? n) =>
+      _learned &&
+      n != null &&
+      n > widget.appliance.useCount - widget.learningUses;
+
+  static const _green = Color(0xFF2E7D32);
 
   /// How many runs are loaded: 30 at a time ("Show older uses" adds 30).
   static const _page = 30;
@@ -117,9 +135,10 @@ class _UsageHistoryState extends State<UsageHistory> {
     for (final r in runs ?? const <UsageRun>[]) {
       if (r.counted && n > 0) number[r] = n--;
     }
+    final lastOnly = _lastOnly && _learned;
     final shown = [
       for (final r in runs ?? const <UsageRun>[])
-        if (!_countedOnly || r.counted) r,
+        if (lastOnly ? _setsLimit(number[r]) : (!_countedOnly || r.counted)) r,
     ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -163,6 +182,14 @@ class _UsageHistoryState extends State<UsageHistory> {
             value: _countedOnly,
             onChanged: (v) => setState(() => _countedOnly = v),
           ),
+          if (_learned)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text('Last ${widget.learningUses} uses only'),
+              subtitle: const Text('The uses the turn-off limit comes from'),
+              value: _lastOnly,
+              onChanged: (v) => setState(() => _lastOnly = v),
+            ),
           if (shown.isEmpty)
             Text('No counted uses yet.', style: muted)
           else
@@ -190,7 +217,10 @@ class _UsageHistoryState extends State<UsageHistory> {
             'long you usually use it. After that it keeps counting.\n'
             'Turn-off limit: how long WisePlug let it run that time before '
             'warning you. It comes from the last ${widget.learningUses} '
-            'uses, so it follows how you use it now.',
+            'uses, so it follows how you use it now.'
+            '${_learned ? '\nGreen rows: the last ${widget.learningUses} '
+                      'uses. When you use it again, the newest use turns '
+                      'green and the oldest green one drops out.' : ''}',
             style: muted,
           ),
         ],
@@ -252,18 +282,31 @@ class _UsageHistoryState extends State<UsageHistory> {
         for (final (i, r) in runs.indexed)
           TableRow(
             decoration: BoxDecoration(
-              color: i.isOdd ? scheme.primary.withValues(alpha: .04) : null,
+              color: _setsLimit(number[r])
+                  ? _green.withValues(alpha: .16)
+                  : i.isOdd
+                  ? scheme.primary.withValues(alpha: .04)
+                  : null,
             ),
             children: [
               cell([
-                if (number[r] case final n?)
+                if (number[r] case final n?) ...[
                   Text(
                     n <= widget.learningUses
                         ? '$n of ${widget.learningUses}'
                         : '$n',
                     style: bold,
-                  )
-                else
+                  ),
+                  if (_setsLimit(n))
+                    Text(
+                      'sets limit',
+                      textAlign: TextAlign.center,
+                      style: small.copyWith(
+                        color: _green,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                ] else
                   Text('–', style: bold.copyWith(color: context.muted)),
               ], center: true),
               cell([
@@ -326,7 +369,7 @@ class _UsageHistoryState extends State<UsageHistory> {
                       ? 'Default while learning '
                             '(${a.useCount.clamp(0, widget.learningUses)} of '
                             '${widget.learningUses} uses)'
-                      : 'From the last ${widget.learningUses} uses',
+                      : _howLearned(seconds),
                   style: TextStyle(fontSize: 15, color: context.muted),
                 ),
               ],
@@ -335,6 +378,20 @@ class _UsageHistoryState extends State<UsageHistory> {
         ],
       ),
     );
+  }
+
+  /// "Average of the 7 green uses (2 hr and 16 min) + 20%", or, when the
+  /// limit was raised to the minimum or cut to the appliance's cap, just
+  /// where it comes from.
+  String _howLearned(int seconds) {
+    final usual = widget.appliance.baselineRuntimeSeconds;
+    final uses = widget.learningUses;
+    if (usual != null && (usual * widget.learnedMargin).round() == seconds) {
+      final pct = ((widget.learnedMargin - 1) * 100).round();
+      return 'Average of the $uses green uses '
+          '(${widget.duration(usual)})${pct > 0 ? ' + $pct%' : ''}';
+    }
+    return 'From the last $uses uses (green in the table)';
   }
 
   /// "1:31 AM to 2:15 AM", with the end day when it ended on a later day.

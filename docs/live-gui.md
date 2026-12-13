@@ -1350,3 +1350,17 @@ The Active / Idle badge is unchanged.
 - Above the table: **"Turn-off limit now"**, the limit that applies to the
   next run (the same as "Auto turn-off after"), with "Default while learning
   (3 of 7 uses)" or "From the last 7 uses".
+
+## The last 7 uses in the usage table (in plain words)
+
+- Once an appliance has learned (7 uses), the **last 7 counted uses are
+  green** in the table, with "sets limit" under the use number. These are the
+  uses the turn-off limit comes from.
+- They move with each new counted use: the newest use turns green and the
+  oldest green one drops out, so the green rows are always the latest 7.
+- The box above the table shows the sum: "Average of the 7 green uses
+  (2 hr and 16 min) + 20%". If the limit was raised to the minimum or cut to
+  the appliance's cap, it says "From the last 7 uses (green in the table)".
+- A new switch **"Last 7 uses only"** shows just those 7 rows. It appears
+  only after learning. The other switch and the rest of the table work as
+  before.

@@ -1699,6 +1699,7 @@ class _Esp32LiveViewState extends State<Esp32LiveView> {
                 duration: hoursAndMinutes,
                 learningUses: _recognitionSettings.learningUses,
                 currentLimitSeconds: a.safeTimeSeconds(_recognitionSettings),
+                learnedMargin: _recognitionSettings.learnedMargin,
               ),
             ],
           ],
