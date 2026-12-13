@@ -1309,3 +1309,26 @@ The Active / Idle badge is unchanged.
 
 - "Auto turn-off after", "Usual use", "Safe time", "Safety pop-up in" and "On
   for" now read "2 hr and 43 min" instead of "163 min". Only the display changed; the safe time itself is the same.
+
+## Usage history, rice cooker labels, power cuts and DITO (in plain words)
+
+- **Usage history** (objective 2): each appliance's page now ends with its last
+  30 runs, newest first: when, how long, the energy used, the outlet and how it
+  ended, plus a total for the last 7 days. Read from `outlet_sessions` (which
+  appliance) and `sessions` (energy), matched by outlet and start time.
+- **Rice cooker:** the outlet card says "Cooking" (150 W or more) or "Keeping
+  warm" (less), from its live power, instead of "In use"; the history shows the
+  same. Its saved "Keep warm" setting was measured while it was still cooking
+  (444 W), so the setting name could not tell them apart.
+- **Power cuts:** a confirmed fan, charger, TV, lamp or other non-heating
+  appliance now turns back on by itself when the power returns (a new run with
+  a fresh safe time; the cut run ends as `ENDED` and is not counted). Heating,
+  unconfirmed and unknown loads still lock as before (`POWER_CUT_RESUME` in the
+  firmware; `resumeAfterPowerCut` from recognize-appliance).
+- **DITO / slow networks:** the plug now looks up server names with Google
+  (8.8.8.8) and Cloudflare (1.1.1.1) first, and the router's DNS last
+  (`preferPublicDns`).
+- **Firebase and Supabase taking turns:** a backlog of Supabase reports is sent
+  in batches of up to 3 over one connection, instead of a new connection and a
+  wait for each, so the app's live data is held up less. A batch stops at once
+  when a safety warning is near or the app has not seen a change yet.

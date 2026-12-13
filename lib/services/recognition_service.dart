@@ -138,6 +138,63 @@ class RecognitionService {
     return [for (final r in rows) r['name'].toString()];
   }
 
+  /// [applianceId]'s finished runs, newest first (at most [limit]), for its
+  /// "Usage history". The plug reports each run twice: to recognize it
+  /// (outlet_sessions, which knows the appliance) and when it ends (sessions,
+  /// with its energy); they are matched by outlet and start time.
+  Future<List<UsageRun>> usageHistory(
+    String applianceId, {
+    int limit = 30,
+  }) async {
+    final runs = await _db
+        .from('outlet_sessions')
+        .select('outlet, started_at, ended_at, end_reason, features')
+        .eq('appliance_id', applianceId)
+        .not('ended_at', 'is', null)
+        .order('started_at', ascending: false)
+        .limit(limit);
+    if (runs.isEmpty) return const [];
+    DateTime at(Object? v) => DateTime.parse(v as String).toUtc();
+    final oldest = at(runs.last['started_at']);
+    final ends = await _db
+        .from('sessions')
+        .select('outlet, started_at, duration_s, energy_wh, avg_power_w')
+        .eq('device_id', deviceId)
+        .gte(
+          'started_at',
+          oldest.subtract(const Duration(seconds: 5)).toIso8601String(),
+        );
+    Map<String, dynamic>? endOf(Map<String, dynamic> r) {
+      final start = at(r['started_at']);
+      for (final s in ends) {
+        if (s['outlet'] == r['outlet'] &&
+            at(s['started_at']).difference(start).inSeconds.abs() <= 5) {
+          return s;
+        }
+      }
+      return null;
+    }
+
+    double? number(Object? v) =>
+        v is num ? v.toDouble() : double.tryParse('$v');
+    return [
+      for (final r in runs)
+        if (endOf(r) case final s)
+          UsageRun(
+            startedAt: at(r['started_at']),
+            outlet: r['outlet'] == 'outlet_2' ? 'B' : 'A',
+            durationSeconds: s?['duration_s'] is num
+                ? (s!['duration_s'] as num).toInt()
+                : at(r['ended_at']).difference(at(r['started_at'])).inSeconds,
+            energyWh: number(s?['energy_wh']),
+            averagePowerW:
+                number(s?['avg_power_w']) ??
+                number((r['features'] as Map?)?['avg_power_w']),
+            endReason: (r['end_reason'] ?? s?['end_reason'] ?? '').toString(),
+          ),
+    ];
+  }
+
   /// The user's types with the appliances using each ("Appliance types").
   Future<List<ApplianceType>> typeDetails() async {
     final rows = await _db

@@ -29,11 +29,13 @@
 // Reply: { status, applianceId, applianceName, candidates, suggested, registerAs,
 //          promptText, cutoffS, stage, reason, restGapS, restGapMinW, ... }
 //          (see sessionReply; restGap*: recognition_config's thermostat rest;
-//          maxOverrides: recognition_config.max_overrides, "Keep it on" per run)
+//          maxOverrides: recognition_config.max_overrides, "Keep it on" per run;
+//          resumeAfterPowerCut: a confirmed non-heating appliance, turned back
+//          on by the plug after a power cut)
 import { deviceIdOf, requireDevice } from "../_shared/auth.ts";
 import { db } from "../_shared/db.ts";
 import { HttpError, json, outletOf, readJson, serve } from "../_shared/http.ts";
-import { isCharger, type Recognition, parseFeatures, recognize, recognizeWithChargers, type Stage } from "../_shared/matching.ts";
+import { isCharger, isNonHeating, type Recognition, parseFeatures, recognize, recognizeWithChargers, type Stage } from "../_shared/matching.ts";
 import {
   learnFromConfirmed,
   loadAppliance,
@@ -68,6 +70,19 @@ async function varyingPowerOf(applianceId: unknown): Promise<boolean> {
   return isCharger((Array.isArray(t) ? t[0] : t as Row | null)?.icon_key);
 }
 
+/** After a power cut the plug turns this run back on by itself (2026-12-13):
+ * only a CONFIRMED appliance of a non-heating type (fan, charger, TV, lamp,
+ * or a type the user added as "does not heat"). Heating, "Other" and unknown
+ * loads stay locked, as before. */
+async function resumeAfterPowerCut(s: Row): Promise<boolean> {
+  if (s.status !== "MATCHED_CONFIRMED" || typeof s.appliance_id !== "string") return false;
+  const { data, error } = await db.from("appliance_instances")
+    .select("appliance_types(icon_key)").eq("id", s.appliance_id).maybeSingle();
+  if (error || !data) return false;
+  const t = data.appliance_types as unknown;
+  return isNonHeating((Array.isArray(t) ? t[0] : t as Row | null)?.icon_key);
+}
+
 serve(async (req) => {
   requireDevice(req);
   const body = await readJson(req);
@@ -89,7 +104,8 @@ serve(async (req) => {
   const features = calibrate(rawFeatures, calibration);
   // Every answer also carries the thermostat-rest settings for the plug.
   const reply = async (s: Row) => ({ ...sessionReply(s), restGapS: config.restGapS, restGapMinW: config.restGapMinW,
-    maxOverrides: config.maxOverrides, varyingPower: await varyingPowerOf(s.appliance_id) });
+    maxOverrides: config.maxOverrides, varyingPower: await varyingPowerOf(s.appliance_id),
+    resumeAfterPowerCut: await resumeAfterPowerCut(s) });
   const { data: existing, error: existingError } = await db.from("outlet_sessions")
     .select("*").eq("event_id", eventId).maybeSingle();
   if (existingError) throw existingError;

@@ -151,6 +151,15 @@ List<String> heatLevelsFor(ApplianceKind kind, int count) {
   return [for (var i = 1; i <= count; i++) 'Level $i'];
 }
 
+/// A rice cooker's label from the power it uses (2026-12-13): cooking draws
+/// hundreds of watts (about 430 W measured), keeping warm only a few tens.
+/// Null for any other appliance, or with no reading.
+const riceCookerCookingW = 150.0;
+String? riceCookerState(ApplianceKind kind, double? watts) {
+  if (kind.key != 'rice_cooker' || watts == null || watts < 1) return null;
+  return watts >= riceCookerCookingW ? 'Cooking' : 'Keeping warm';
+}
+
 /// "30–100 W", "1,200–3,000 W".
 String wattsText(int w) =>
     w < 1000 ? '$w' : '${w ~/ 1000},${(w % 1000).toString().padLeft(3, '0')}';

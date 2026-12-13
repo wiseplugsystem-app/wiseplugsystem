@@ -165,6 +165,34 @@ const nonHeatingKinds = {
 };
 const nonHeatingLearningSeconds = 4 * 3600;
 
+/// One finished run of an appliance, for its "Usage history": an
+/// outlet_sessions row, with the duration and energy of its matching
+/// sessions row (same plug, outlet and start time) when there is one.
+class UsageRun {
+  final DateTime startedAt;
+  final String outlet; // "A" / "B"
+  final int durationSeconds;
+  final double? energyWh, averagePowerW;
+  final String endReason;
+  const UsageRun({
+    required this.startedAt,
+    required this.outlet,
+    required this.durationSeconds,
+    required this.endReason,
+    this.energyWh,
+    this.averagePowerW,
+  });
+
+  /// How it ended, in plain words.
+  String get howItEnded => switch (endReason) {
+    'APPLIANCE_OFF' => 'Switched off or unplugged',
+    'TURNED_OFF' => 'Turned off in WisePlug',
+    'LOCKED_OUT' => 'Turned off for safety, or a power cut',
+    'NOT_RUNNING' || 'SUPERSEDED' || 'STALE' => 'Ended (plug restarted)',
+    _ => 'Ended',
+  };
+}
+
 /// One of the user's appliance types (an appliance_types row), for the
 /// "Appliance types" page.
 class ApplianceType {

@@ -14,6 +14,7 @@ import '../services/countdown_alarm.dart';
 import '../services/device_binding.dart';
 import '../services/esp32_service.dart';
 import '../services/recognition_service.dart';
+import '../widgets/usage_history.dart';
 import '../widgets/wiseplug_logo.dart';
 import 'alarm_setup_screen.dart';
 import 'appliance_types_screen.dart';
@@ -1010,7 +1011,14 @@ class _Esp32LiveViewState extends State<Esp32LiveView> {
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           Text(
-            recognizing ? 'This takes about 20 seconds' : 'In use',
+            recognizing
+                ? 'This takes about 20 seconds'
+                // A rice cooker says what it is doing, from its power.
+                : riceCookerState(
+                        _outletKind(reading, now) ?? unknownKind,
+                        reading.livePower,
+                      ) ??
+                      'In use',
             style: TextStyle(
               fontWeight: FontWeight.w700,
               color: context.readable(color),
@@ -1458,7 +1466,7 @@ class _Esp32LiveViewState extends State<Esp32LiveView> {
 
   /// The appliance detail screen (a full page): what it is, where it is, its
   /// safety limit and how WisePlug recognises it, with Edit and Delete. It
-  /// follows live changes; usage history is kept in the database, not shown.
+  /// follows live changes. Its usage history (objective 2) is at the bottom.
   void _showProfile(RegisteredAppliance selected) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -1682,6 +1690,15 @@ class _Esp32LiveViewState extends State<Esp32LiveView> {
                   style: TextStyle(fontSize: 16, color: context.muted),
                 ),
               ),
+            if (widget.recognition case final recognition?) ...[
+              const SizedBox(height: 24),
+              UsageHistory(
+                key: ValueKey('history-${a.id}'),
+                service: recognition,
+                appliance: a,
+                duration: hoursAndMinutes,
+              ),
+            ],
           ],
         ),
       ),

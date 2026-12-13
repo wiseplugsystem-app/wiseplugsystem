@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <atomic>
 #include <vector>
+#include <memory>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <ArduinoOTA.h>
@@ -178,6 +179,10 @@ struct Snapshot {
   // A charger (Supabase's varyingPower): its power follows the battery, so a
   // rise is not a POWER_ANOMALY. Overcurrent still trips it.
   bool varying = false;
+  // 2026-12-13 (the user): Supabase says this confirmed appliance is not a
+  // heating type (fan, charger, TV, lamp...): after a power cut its outlet
+  // comes back on by itself instead of locking (see POWER_CUT_RESUME).
+  bool resumable = false;
   float steadyW = 0;              // this run's steady average power (anomaly trip)
   float peak = 0;
   int64_t startEpoch = 0, capturedEpoch = 0;
@@ -261,6 +266,7 @@ struct RecognitionReply {
   uint32_t cutoffS = 0;
   char status[24] = {}, applianceID[64] = {}, name[64] = {};
   bool varying = false;  // the appliance is a charger (varyingPower)
+  bool resumable = false;  // resumeAfterPowerCut: confirmed and not a heating type
 };
 QueueHandle_t sessionReports, safetyReports, recognitionReports, recognitionReplies;
 // Keeping plug and app in step: while a run is not confirmed, its last
@@ -364,6 +370,7 @@ void saveRun(SocketChannel& ch) {
   ch.prefs.putUChar("runOvrN", uint8_t(min(d.safety.overrideCount, uint32_t(255))));
   ch.prefs.putFloat("runSteady", d.steadyW);
   ch.prefs.putFloat("runPeak", d.peak);
+  ch.prefs.putBool("runResume", d.resumable);
   ch.lastCheckpoint = monotonicMs();
 }
 bool persistSafety(SocketChannel& ch) {
@@ -500,6 +507,7 @@ void endSession(SocketChannel& ch, const char* reason = "ENDED") {
   d.activeName[0] = d.activeProfileID[0] = 0;
   strlcpy(d.recognition, "NONE", sizeof(d.recognition));
   d.confirmed = false; d.steadyW = 0; d.peak = 0; d.varying = false;
+  d.resumable = false;
 }
 void lock(SocketChannel& ch) {
   // A warning still PENDING went unanswered: report the lockout, so the phone says the outlet was turned off. Checked
@@ -633,6 +641,7 @@ void handleSensor(SocketChannel& ch, const SensorSample& sample, uint64_t now) {
     d.safety.begin(now, DEFAULT_LIMIT_S);
     d.startEpoch = epochMs(); d.peak = 0;
     d.activeName[0] = d.activeProfileID[0] = 0; d.confirmed = false; d.steadyW = 0; d.varying = false;
+    d.resumable = false;
     strlcpy(d.recognition, "RECOGNIZING", sizeof(d.recognition));
     ch.sessionOpen = true; ch.lowSince = 0;
     ch.sessionStartMono = now; ch.sessionStartEpoch = d.startEpoch; ch.lastEnergySample = now;
@@ -1187,12 +1196,20 @@ CloudHealth supabaseHealth;
 // free memory block just before connecting.
 int supaLastCode = 0;
 uint32_t supaLastBlock = 0;
+// 2026-12-13: Supabase reports in batches (SUPA_BATCH_MAX). A backlog (after
+// Wi-Fi was down, or a run ending with its safety report) used to cost one
+// wait for Firebase's turn and two new secure connections per report. Now
+// sendSupabase() waits once, keeps one Supabase connection for up to
+// SUPA_BATCH_MAX reports, then gives Firebase its turn, so the app's live data
+// is held up less often.
+constexpr int SUPA_BATCH_MAX = 3;
+bool supaBatch = false;
 int supabasePost(const char* function, const String& body, String* response = nullptr) {
   int code = -1;
   // Firebase's turn first, if it has not updated since the last upload.
   static uint32_t publishesAtLastPost = 0;
   static bool postedBefore = false;
-  if (postedBefore) {
+  if (postedBefore && !supaBatch) {
     uint64_t waitFrom = monotonicMs();
     while (firebasePublishes.load() == publishesAtLastPost && monotonicMs() - waitFrom < FIREBASE_TURN_MAX_MS) {
       vTaskDelay(pdMS_TO_TICKS(100));
@@ -1211,7 +1228,7 @@ int supabasePost(const char* function, const String& body, String* response = nu
     if (response && code > 0) *response = supaHttp.getString();
     supaHttp.end();
   }
-  supaTls.stop();  // and this one's, for Firebase's next call
+  if (!supaBatch) supaTls.stop();  // and this one's, for Firebase's next call
   publishesAtLastPost = firebasePublishes.load(); postedBefore = true;
   supaLastCode = code;
   if (WiFi.status() == WL_CONNECTED) noteCloud(supabaseHealth, code, "Supabase");
@@ -1277,6 +1294,7 @@ bool sendRecognition(const RecognitionReport& r) {
   strlcpy(c.applianceID, reply["applianceId"] | "", sizeof(c.applianceID));
   strlcpy(c.name, reply["applianceName"] | "", sizeof(c.name));
   c.varying = reply["varyingPower"] | false;
+  c.resumable = reply["resumeAfterPowerCut"] | false;
   xQueueSend(recognitionReplies, &c, 0);
   return true;
 }
@@ -1320,10 +1338,32 @@ int postSession(const SessionSummary& s, int64_t end) {
 // up the others: safety reports first, then recognition (a run is waiting
 // for its cutoff), then run ends (after the run's recognition, which opens
 // its outlet session).
+// One batch: Firebase's turn first (as each single report did), then up to
+// SUPA_BATCH_MAX reports over one connection, closed at the end.
+struct SupaBatch {
+  TlsTurn turn{pdMS_TO_TICKS(10000)};
+  int left = SUPA_BATCH_MAX;
+  SupaBatch() { if (turn.held) supaBatch = true; }
+  ~SupaBatch() {
+    if (!turn.held) return;
+    supaBatch = false;
+    supaHttp.end(); supaTls.stop();  // Firebase's turn again
+  }
+  // A warning coming up, or a state change the app has not seen: Firebase first.
+  bool more() { return !safetyQuiet && !publishPending && left-- > 0; }
+};
+bool supabaseQueued() {
+  return uxQueueMessagesWaiting(safetyReports) + uxQueueMessagesWaiting(recognitionReports) +
+      uxQueueMessagesWaiting(sessionReports) > 1;
+}
 void sendSupabase() {
   static uint64_t safetyRetryAt = 0, recognitionRetryAt = 0, sessionRetryAt = 0;
+  // Only a backlog of 2 or more uses a batch; a single report goes as before.
+  std::unique_ptr<SupaBatch> batch;
+  if (supabaseQueued()) batch.reset(new SupaBatch());
+  auto budget = [&]() { return !batch || !batch->turn.held || batch->more(); };
   SafetyReport r;
-  while (monotonicMs() >= safetyRetryAt && xQueuePeek(safetyReports, &r, 0) == pdTRUE) {
+  while (monotonicMs() >= safetyRetryAt && budget() && xQueuePeek(safetyReports, &r, 0) == pdTRUE) {
     int64_t at = datedAt(r.at, r.mono);
     if (!at) break;  // clock not set yet
     crumb(CrumbSupabase, 1);
@@ -1336,7 +1376,7 @@ void sendSupabase() {
     xQueueReceive(safetyReports, &r, 0);
   }
   RecognitionReport f;
-  while (monotonicMs() >= recognitionRetryAt && xQueuePeek(recognitionReports, &f, 0) == pdTRUE) {
+  while (monotonicMs() >= recognitionRetryAt && budget() && xQueuePeek(recognitionReports, &f, 0) == pdTRUE) {
     // A run that has ended needs no cutoff, and Stage 2 replaces Stage 1.
     crumb(CrumbSupabase, 2);
     if (!stillNeeded(f) || sendRecognition(f)) { xQueueReceive(recognitionReports, &f, 0); continue; }
@@ -1347,7 +1387,7 @@ void sendSupabase() {
     break;
   }
   SessionSummary sum;
-  while (monotonicMs() >= sessionRetryAt && xQueuePeek(sessionReports, &sum, 0) == pdTRUE) {
+  while (monotonicMs() >= sessionRetryAt && budget() && xQueuePeek(sessionReports, &sum, 0) == pdTRUE) {
     int64_t end = datedAt(sum.endEpoch, sum.endMono);
     if (!end) break;  // clock not set yet
     crumb(CrumbSupabase, 3);
@@ -1442,6 +1482,23 @@ void scanNetworks() {
   }
   WiFi.scanDelete();
   networksJson = ""; serializeJson(doc, networksJson); scannedAt = monotonicMs();
+}
+// 2026-12-13: on some networks (e.g. DITO) the router's DNS server answers
+// slowly or not at all, so the plug could not find Firebase or Supabase while
+// phones on other networks worked. Public DNS servers go first (Google, then
+// Cloudflare) and the router's stays as the last fallback (for a network that
+// blocks outside DNS). Only the address look-up changes; the IP address and
+// everything else still come from the router (DHCP).
+void preferPublicDns() {
+  static const IPAddress google(8, 8, 8, 8), cloudflare(1, 1, 1, 1);
+  static IPAddress router;
+  IPAddress first = WiFi.STA.dnsIP(0);
+  if (first == google) return;
+  if (uint32_t(first) != 0 && first != cloudflare) router = first;
+  bool ok = WiFi.STA.dnsIP(0, google) && WiFi.STA.dnsIP(1, cloudflare);
+  if (uint32_t(router) != 0) WiFi.STA.dnsIP(2, router);
+  Serial.printf("DNS: %s (router's %s kept as the last one)\n", ok ? "8.8.8.8, 1.1.1.1" : "unchanged",
+                router.toString().c_str());
 }
 void startConnect(const String& ssid, const String& pass, bool trial, bool fromSetup) {
   bgTryAt = 0;  // WiFi.disconnect() below ends a background retry
@@ -1565,6 +1622,7 @@ void updateWifi(uint64_t now) {
         }
         trialSsid = "";
         Serial.printf("Wi-Fi: online on %s\n", WiFi.SSID().c_str());
+        preferPublicDns();
         // Internet time, started once Wi-Fi works and only once (it keeps
         // itself up to date). Started at boot, while Wi-Fi was still
         // connecting, its first time request crashed the plug (lwIP assert
@@ -1582,6 +1640,9 @@ void updateWifi(uint64_t now) {
       break;
     case NetMode::Online:
       if (connected) lastConnected = now;
+      // A DHCP renewal can put the router's DNS back first: check each minute.
+      static uint64_t dnsCheckedAt = 0;
+      if (connected && now - dnsCheckedAt >= 60000) { dnsCheckedAt = now; preferPublicDns(); }
       else if (now - lastConnected > OFFLINE_TO_SETUP_MS) startSetup();  // router gone
       break;
     case NetMode::Setup:
@@ -1823,6 +1884,7 @@ uint64_t restoreRun(SocketChannel& ch) {
   if (!d.recognition[0]) strlcpy(d.recognition, "UNKNOWN", sizeof(d.recognition));
   d.confirmed = ch.prefs.getBool("runConf", false);
   d.varying = ch.prefs.getBool("runVary", false);
+  d.resumable = ch.prefs.getBool("runResume", false);
   d.steadyW = ch.prefs.getFloat("runSteady", 0);
   d.peak = ch.prefs.getFloat("runPeak", 0);
   d.startEpoch = ch.prefs.getLong64("runStart", 0);
@@ -1836,6 +1898,29 @@ uint64_t restoreRun(SocketChannel& ch) {
   ch.lastEnergySample = now; ch.sessionWh = 0; ch.lowSince = 0;
   ch.lastValid = now;  // the meter gets a moment to answer after the restart
   return used;
+}
+// SAFETY (2026-12-13, the user's choice): after a power cut, a run of a
+// CONFIRMED appliance that Supabase marked as not heating (fan, charger, TV,
+// lamp...) does not lock its outlet: the outlet turns back on by itself, so
+// nobody has to reset it or unplug and plug in again. The old run is closed
+// (ENDED, not counted as a use) and the appliance is measured and recognized
+// again as a new run with a fresh safe time. Heating, unconfirmed and unknown
+// loads still lock (POWER_CUT) as before: an iron or a cooker must never
+// restart by itself with nobody there. Set to false for the old behaviour.
+constexpr bool POWER_CUT_RESUME = true;
+bool resumableAfterPowerCut(SocketChannel& ch) {
+  // Belt and braces: also never for a run that drew heating-level power.
+  return ch.storageOK && ch.prefs.getBool("runResume", false) && ch.prefs.getBool("runConf", false) &&
+      ch.prefs.getFloat("runPeak", 0) < float(restGapMinW.load());
+}
+void powerBackOn(SocketChannel& ch) {
+  auto& d = ch.data;
+  restoreRun(ch);
+  char name[64]; strlcpy(name, activeName(ch), sizeof(name));
+  endSession(ch, "ENDED");  // Supabase closes the run the power cut stopped
+  d.safety.state = SocketState::Idle; d.safety.resetHold = false; ++d.safety.revision;
+  persistSafety(ch);  // relay on: the appliance starts again as a new run
+  Serial.printf("[%s] Power back after a cut: %s is not a heating appliance, outlet on again\n", ch.outlet, name);
 }
 void resumeRun(SocketChannel& ch) {
   auto& d = ch.data;
@@ -1912,6 +1997,8 @@ void setup() {
     bool hazard = ch.storageOK && ch.prefs.getBool("hazard", false);
     if (hazard && wasRunning && !powerCut) {
       resumeRun(ch);
+    } else if (POWER_CUT_RESUME && hazard && wasRunning && powerCut && resumableAfterPowerCut(ch)) {
+      powerBackOn(ch);
     } else if (hazard && saved == uint8_t(SocketState::LockedOut)) {
       lock(ch);  // still locked, for its own reason (safe time, overcurrent...)
     } else if (!ch.storageOK || ch.prefs.getBool("hazard", false)) {
@@ -2013,6 +2100,7 @@ void loop() {
     strlcpy(d.activeProfileID, matched ? reply.applianceID : "", sizeof(d.activeProfileID));
     strlcpy(d.activeName, matched ? reply.name : "", sizeof(d.activeName));
     d.varying = matched && reply.varying;
+    d.resumable = confirmed && reply.resumable;
     if (news) Serial.printf("[%s] Stage %d: %s%s%s, cutoff %lu s\n", ch.outlet, reply.stage, reply.status,
                   matched ? " " : "", matched ? reply.name : "", (unsigned long)limit);
   }
