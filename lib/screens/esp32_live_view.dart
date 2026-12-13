@@ -1697,6 +1697,8 @@ class _Esp32LiveViewState extends State<Esp32LiveView> {
                 service: recognition,
                 appliance: a,
                 duration: hoursAndMinutes,
+                learningUses: _recognitionSettings.learningUses,
+                currentLimitSeconds: a.safeTimeSeconds(_recognitionSettings),
               ),
             ],
           ],

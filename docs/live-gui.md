@@ -1332,3 +1332,21 @@ The Active / Idle badge is unchanged.
   in batches of up to 3 over one connection, instead of a new connection and a
   wait for each, so the app's live data is held up less. A batch stops at once
   when a safety warning is near or the app has not seen a change yet.
+
+## Usage history as a table (in plain words)
+
+- The history on every appliance's page (also one still being set up) is now
+  a table, as the panel preferred: **Use** ("3 of 7" while learning, then 8,
+  9…), **When** (day, from and to), **On for** (with the energy) and
+  **Turn-off limit** (the limit WisePlug used that time; "(default)" while
+  learning).
+- Runs that did not count say why: Setup, Power cut or safety stop, Plug
+  restarted, Too short. "Counted uses only" hides them, so the table matches
+  "Times used". The counting follows log-session's rule.
+- 30 runs are loaded at a time; "Show older uses" loads 30 more, and the
+  table says "Showing all N runs" once everything is listed. The note under it
+  says that "Times used" keeps counting after 7, and that the turn-off limit
+  comes from the last 7 uses.
+- Above the table: **"Turn-off limit now"**, the limit that applies to the
+  next run (the same as "Auto turn-off after"), with "Default while learning
+  (3 of 7 uses)" or "From the last 7 uses".

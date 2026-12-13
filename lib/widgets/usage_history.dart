@@ -5,21 +5,32 @@ import '../models/recognition.dart';
 import '../services/recognition_service.dart';
 import '../theme.dart';
 
-/// "Usage history" on an appliance's page (objective 2, monitoring): its
-/// last runs, newest first, with how long each lasted, the energy it used,
-/// the outlet and how it ended, and a total for the last 7 days. Loaded once
-/// when the page opens (and with "Refresh"), not on every live update.
+/// "Usage history" on an appliance's page (objective 2, monitoring), as a
+/// table like the one the panel preferred: one row per run, newest first,
+/// with its use number ("3 of 7" while learning), when it ran, how long it
+/// was on (and the energy) and the turn-off limit WisePlug used that time.
+/// Runs that did not count (setup, power cuts...) say why. Every appliance
+/// has it, also one still being set up. Loaded when the page opens and with
+/// "Refresh", not on every live update.
 class UsageHistory extends StatefulWidget {
   final RecognitionService service;
   final RegisteredAppliance appliance;
 
   /// The app's own way of writing a length of time ("2 hr and 43 min").
   final String Function(int? seconds) duration;
+
+  /// Uses that teach WisePlug the appliance's usual time (7).
+  final int learningUses;
+
+  /// The turn-off limit that applies now (shown at the top of the table).
+  final int? currentLimitSeconds;
   const UsageHistory({
     super.key,
     required this.service,
     required this.appliance,
     required this.duration,
+    this.learningUses = 7,
+    this.currentLimitSeconds,
   });
 
   @override
@@ -31,6 +42,16 @@ class _UsageHistoryState extends State<UsageHistory> {
   List<UsageRun>? _runs;
   bool _failed = false;
 
+  /// "Counted uses only": hides setup runs, power cuts and the like.
+  bool _countedOnly = false;
+
+  /// How many runs are loaded: 30 at a time ("Show older uses" adds 30).
+  static const _page = 30;
+  int _limit = _page;
+
+  /// More runs than loaded may exist (a full page came back).
+  bool get _maybeOlder => (_runs?.length ?? 0) >= _limit;
+
   @override
   void initState() {
     super.initState();
@@ -40,7 +61,10 @@ class _UsageHistoryState extends State<UsageHistory> {
   Future<void> _load() async {
     setState(() => _failed = false);
     try {
-      final runs = await widget.service.usageHistory(widget.appliance.id);
+      final runs = await widget.service.usageHistory(
+        widget.appliance.id,
+        limit: _limit,
+      );
       if (mounted) setState(() => _runs = runs);
     } catch (_) {
       if (mounted) setState(() => _failed = true);
@@ -62,16 +86,17 @@ class _UsageHistoryState extends State<UsageHistory> {
     'Dec',
   ];
 
-  /// "Dec 9, 12:40 PM" (the phone's local time).
-  static String _when(DateTime t) {
-    final l = t.toLocal();
+  static String _day(DateTime l) => '${_months[l.month - 1]} ${l.day}';
+  static String _clock(DateTime l) {
     final h = l.hour % 12 == 0 ? 12 : l.hour % 12;
-    return '${_months[l.month - 1]} ${l.day}, $h:'
-        '${l.minute.toString().padLeft(2, '0')} ${l.hour < 12 ? 'AM' : 'PM'}';
+    return '$h:${l.minute.toString().padLeft(2, '0')} '
+        '${l.hour < 12 ? 'AM' : 'PM'}';
   }
 
-  /// "0.25 kWh" from 1 kWh up to 3 decimals, "12 Wh" below.
-  static String _energy(double wh) => wh >= 100
+  /// "0.25 kWh" from 100 Wh, "12 Wh" below.
+  static String _energy(double wh) => wh <= 0
+      ? '0 Wh'
+      : wh >= 100
       ? '${(wh / 1000).toStringAsFixed(wh >= 10000 ? 1 : 2)} kWh'
       : '${wh.toStringAsFixed(wh >= 10 ? 0 : 1)} Wh';
 
@@ -86,7 +111,16 @@ class _UsageHistoryState extends State<UsageHistory> {
     ];
     final weekSeconds = recent.fold(0, (s, r) => s + r.durationSeconds);
     final weekWh = recent.fold(0.0, (s, r) => s + (r.energyWh ?? 0));
-    final kind = widget.appliance.kind;
+    // Use numbers: the newest counted run is "Times used", then down.
+    final number = <UsageRun, int>{};
+    var n = widget.appliance.useCount;
+    for (final r in runs ?? const <UsageRun>[]) {
+      if (r.counted && n > 0) number[r] = n--;
+    }
+    final shown = [
+      for (final r in runs ?? const <UsageRun>[])
+        if (!_countedOnly || r.counted) r,
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -117,43 +151,216 @@ class _UsageHistoryState extends State<UsageHistory> {
         else ...[
           Text(
             'Last 7 days: ${recent.length} '
-            '${recent.length == 1 ? 'use' : 'uses'} · '
+            '${recent.length == 1 ? 'time' : 'times'} on · '
             '${widget.duration(weekSeconds)} · ${_energy(weekWh)}',
             style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
           ),
+          if (widget.currentLimitSeconds case final limit?)
+            _currentLimit(context, limit),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Counted uses only'),
+            value: _countedOnly,
+            onChanged: (v) => setState(() => _countedOnly = v),
+          ),
+          if (shown.isEmpty)
+            Text('No counted uses yet.', style: muted)
+          else
+            _table(context, shown, number),
           const SizedBox(height: 8),
-          for (final r in runs)
-            Card(
-              margin: const EdgeInsets.only(bottom: 8),
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      _when(r.startedAt),
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      [
-                        'On for ${widget.duration(r.durationSeconds)}',
-                        if (r.energyWh case final wh?) _energy(wh),
-                        'Outlet ${r.outlet}',
-                        ?riceCookerState(kind, r.averagePowerW),
-                      ].join(' · '),
-                      style: const TextStyle(fontSize: 16),
-                    ),
-                    Text(r.howItEnded, style: muted),
-                  ],
-                ),
-              ),
+          Text(
+            _maybeOlder
+                ? 'Showing the newest ${runs.length} runs.'
+                : 'Showing all ${runs.length} '
+                      '${runs.length == 1 ? 'run' : 'runs'}.',
+            style: muted,
+          ),
+          if (_maybeOlder)
+            OutlinedButton.icon(
+              onPressed: () {
+                setState(() => _limit += _page);
+                _load();
+              },
+              icon: const Icon(Icons.expand_more),
+              label: const Text('Show older uses'),
             ),
+          const SizedBox(height: 10),
+          Text(
+            'Use: the first ${widget.learningUses} uses teach WisePlug how '
+            'long you usually use it. After that it keeps counting.\n'
+            'Turn-off limit: how long WisePlug let it run that time before '
+            'warning you. It comes from the last ${widget.learningUses} '
+            'uses, so it follows how you use it now.',
+            style: muted,
+          ),
         ],
       ],
     );
+  }
+
+  Widget _table(
+    BuildContext context,
+    List<UsageRun> runs,
+    Map<UsageRun, int> number,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final line = BorderSide(color: scheme.primary.withValues(alpha: .35));
+    const bold = TextStyle(fontSize: 15, fontWeight: FontWeight.w800);
+    const body = TextStyle(fontSize: 15);
+    final small = TextStyle(fontSize: 14, color: context.muted);
+    final kind = widget.appliance.kind;
+    Widget cell(List<Widget> lines, {bool center = false}) => Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+      child: Column(
+        crossAxisAlignment: center
+            ? CrossAxisAlignment.center
+            : CrossAxisAlignment.start,
+        children: lines,
+      ),
+    );
+    Widget head(String text) => cell([
+      Text(text, style: bold, textAlign: TextAlign.center),
+    ], center: true);
+    return Table(
+      border: TableBorder(
+        top: line,
+        bottom: line,
+        left: line,
+        right: line,
+        horizontalInside: line,
+        verticalInside: line,
+      ),
+      columnWidths: const {
+        0: FlexColumnWidth(.95),
+        1: FlexColumnWidth(1.6),
+        2: FlexColumnWidth(1.25),
+        3: FlexColumnWidth(1.25),
+      },
+      defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+      children: [
+        TableRow(
+          decoration: BoxDecoration(
+            color: scheme.primary.withValues(alpha: .14),
+          ),
+          children: [
+            head('Use'),
+            head('When'),
+            head('On for'),
+            head('Turn-off limit'),
+          ],
+        ),
+        for (final (i, r) in runs.indexed)
+          TableRow(
+            decoration: BoxDecoration(
+              color: i.isOdd ? scheme.primary.withValues(alpha: .04) : null,
+            ),
+            children: [
+              cell([
+                if (number[r] case final n?)
+                  Text(
+                    n <= widget.learningUses
+                        ? '$n of ${widget.learningUses}'
+                        : '$n',
+                    style: bold,
+                  )
+                else
+                  Text('–', style: bold.copyWith(color: context.muted)),
+              ], center: true),
+              cell([
+                Text(_day(r.startedAt.toLocal()), style: bold),
+                Text(_times(r), style: body),
+                if (r.notCountedReason case final why?)
+                  Text('Not counted: $why', style: small),
+              ]),
+              cell([
+                Text(widget.duration(r.durationSeconds), style: body),
+                if (r.energyWh case final wh?) Text(_energy(wh), style: small),
+                ?_riceCooker(kind, r, small),
+              ]),
+              cell([
+                Text(
+                  r.limitSeconds == null
+                      ? '–'
+                      : widget.duration(r.limitSeconds),
+                  style: body,
+                ),
+                if (number[r] case final n? when n <= widget.learningUses)
+                  Text('(default)', style: small),
+              ]),
+            ],
+          ),
+      ],
+    );
+  }
+
+  /// The limit in effect now, highlighted, with how it was set.
+  Widget _currentLimit(BuildContext context, int seconds) {
+    final scheme = Theme.of(context).colorScheme;
+    final a = widget.appliance;
+    final learning = !a.isLearned;
+    return Container(
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: scheme.primary.withValues(alpha: .10),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: scheme.primary.withValues(alpha: .45)),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.timer_outlined, color: scheme.primary, size: 28),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Turn-off limit now: ${widget.duration(seconds)}',
+                  style: const TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                Text(
+                  learning
+                      ? 'Default while learning '
+                            '(${a.useCount.clamp(0, widget.learningUses)} of '
+                            '${widget.learningUses} uses)'
+                      : 'From the last ${widget.learningUses} uses',
+                  style: TextStyle(fontSize: 15, color: context.muted),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// "1:31 AM to 2:15 AM", with the end day when it ended on a later day.
+  String _times(UsageRun r) {
+    final start = r.startedAt.toLocal();
+    final end = r.endedAt?.toLocal();
+    if (end == null) return _clock(start);
+    final sameDay =
+        end.year == start.year &&
+        end.month == start.month &&
+        end.day == start.day;
+    return '${_clock(start)} to ${_clock(end)}'
+        '${sameDay
+            ? ''
+            : _nextDay(start, end)
+            ? ' next day'
+            : ' (${_day(end)})'}';
+  }
+
+  static bool _nextDay(DateTime start, DateTime end) {
+    final d = DateTime(start.year, start.month, start.day + 1);
+    return end.year == d.year && end.month == d.month && end.day == d.day;
+  }
+
+  static Widget? _riceCooker(ApplianceKind kind, UsageRun r, TextStyle style) {
+    final s = riceCookerState(kind, r.averagePowerW);
+    return s == null ? null : Text(s, style: style);
   }
 }

@@ -174,6 +174,15 @@ class UsageRun {
   final int durationSeconds;
   final double? energyWh, averagePowerW;
   final String endReason;
+
+  /// When it ended; null if not known.
+  final DateTime? endedAt;
+
+  /// The turn-off limit WisePlug used for this run (outlet_sessions.cutoff_s).
+  final int? limitSeconds;
+
+  /// A registration run ("Setup"): never counted as a use.
+  final bool setup;
   const UsageRun({
     required this.startedAt,
     required this.outlet,
@@ -181,7 +190,40 @@ class UsageRun {
     required this.endReason,
     this.energyWh,
     this.averagePowerW,
+    this.endedAt,
+    this.limitSeconds,
+    this.setup = false,
   });
+
+  /// Counted as a use ("Times used"), by log-session's rule: a confirmed run
+  /// of at least 10 s that the appliance or the user ended, or (while
+  /// learning) one that reached its limit and was switched off by the plug
+  /// (the limit plus the plug's 63 s warning).
+  bool get counted {
+    if (setup || durationSeconds < 10) return false;
+    if (endReason == 'APPLIANCE_OFF' || endReason == 'TURNED_OFF') return true;
+    final limit = limitSeconds;
+    return endReason == 'LOCKED_OUT' &&
+        limit != null &&
+        durationSeconds >= limit + 62 &&
+        durationSeconds <= limit + 65;
+  }
+
+  /// Why a run is not counted, in plain words (null when it is counted).
+  String? get notCountedReason {
+    if (counted) return null;
+    if (setup) return 'Setup';
+    if (durationSeconds < 10) return 'Too short';
+    return switch (endReason) {
+      'LOCKED_OUT' => 'Power cut or safety stop',
+      'NOT_RUNNING' ||
+      'SUPERSEDED' ||
+      'STALE' ||
+      'REBOOT' ||
+      'ENDED' => 'Plug restarted',
+      _ => 'Not counted',
+    };
+  }
 
   /// How it ended, in plain words.
   String get howItEnded => switch (endReason) {

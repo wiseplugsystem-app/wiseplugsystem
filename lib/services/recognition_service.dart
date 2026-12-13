@@ -148,7 +148,10 @@ class RecognitionService {
   }) async {
     final runs = await _db
         .from('outlet_sessions')
-        .select('outlet, started_at, ended_at, end_reason, features')
+        .select(
+          'outlet, started_at, ended_at, end_reason, features, cutoff_s, '
+          'confirmed_by',
+        )
         .eq('appliance_id', applianceId)
         .not('ended_at', 'is', null)
         .order('started_at', ascending: false)
@@ -191,6 +194,9 @@ class RecognitionService {
                 number(s?['avg_power_w']) ??
                 number((r['features'] as Map?)?['avg_power_w']),
             endReason: (r['end_reason'] ?? s?['end_reason'] ?? '').toString(),
+            endedAt: at(r['ended_at']),
+            limitSeconds: (r['cutoff_s'] as num?)?.toInt(),
+            setup: r['confirmed_by'] == 'registration',
           ),
     ];
   }
